@@ -1,5 +1,9 @@
 # snowgraved
 
+[![host tests](https://github.com/Dityay/snowgraved/actions/workflows/host-tests.yml/badge.svg)](https://github.com/Dityay/snowgraved/actions/workflows/host-tests.yml)
+[![License: GPL-2.0](https://img.shields.io/badge/License-GPL--2.0-blue.svg)](LICENSE)
+[![Platform: Android arm64](https://img.shields.io/badge/Platform-Android%20arm64-3DDC84.svg)](#build--test)
+
 Unified native C++17 **Android Thermal AIDL V3 HAL**, **Xiaomi `mi_thermald` policy engine**, **CPU governor controller**, and **stepped idle refresh-rate daemon** for `kunzite` (`parrot`, 4+4 big.LITTLE) running ColorOS / OPlus ROMs.
 
 Replaces both `android.hardware.thermal-service.qti` and `/vendor/bin/mi_thermald` with a single native executable (`/vendor/bin/hw/snowgraved`, zero third-party dependencies).
@@ -189,6 +193,8 @@ chmod +x build.sh
 ./build.sh        # Build stripped aarch64 binary -> build/out/snowgraved
 ```
 
+CI runs `./build.sh test` on every push and pull request via [.github/workflows/host-tests.yml](.github/workflows/host-tests.yml); the device build still needs the NDK and `aidl` locally.
+
 ---
 
 ## Deployment & Verification
@@ -212,3 +218,11 @@ adb shell cat /sys/class/thermal/thermal_message/sconfig
 adb shell cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor
 adb shell dmesg | grep snowgraved
 ```
+
+---
+
+## License
+
+Copyright (C) 2026 Dityay
+
+Licensed under the [GNU General Public License v2.0](LICENSE) (GPL-2.0). You may redistribute and/or modify it under the terms of that license.
