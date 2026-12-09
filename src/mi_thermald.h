@@ -50,5 +50,8 @@ int open_settings_inotify(const std::string& dir);
 bool drain_inotify(int fd);
 std::optional<std::string> abx_setting_value(const std::vector<uint8_t>& data,
                                              const std::string& key);
+std::optional<std::string> mmkv_string_value(const std::vector<uint8_t>& data,
+                                             const std::string& key);
+std::optional<int> parse_oplus_game_perf_mode(const std::string& json);
 
 }  // namespace snowgraved::mi_thermald

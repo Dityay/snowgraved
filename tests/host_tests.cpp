@@ -277,6 +277,35 @@ void test_abx_and_idle_fps_parsers() {
 
     assert(idle_fps::parse_gpu_busy_pct(" 302647 1004619\n") == 30);
     assert(idle_fps::parse_gpu_busy_pct(" 0 0\n") == 0);
+
+    // MMKV append-only last-write-wins string reader + OplusGames JSON parser.
+    std::vector<uint8_t> mmkv_empty;
+    assert(!mi_thermald::mmkv_string_value(mmkv_empty, "k").has_value());
+
+    std::vector<uint8_t> mmkv = {0, 0, 0, 0};
+    auto append_kv = [&](const std::string& k, const std::string& v) {
+        mmkv.push_back(static_cast<uint8_t>(k.size()));
+        mmkv.insert(mmkv.end(), k.begin(), k.end());
+        uint8_t slen = static_cast<uint8_t>(v.size());
+        mmkv.push_back(static_cast<uint8_t>(slen + 1));  // val_len
+        mmkv.push_back(slen);
+        mmkv.insert(mmkv.end(), v.begin(), v.end());
+    };
+    const std::string gkey = "com.roblox.client_suffix_perf_mode";
+    append_kv(gkey, "{\"1\":{\"applied\":true,\"mode\":1}}");
+    append_kv("other_key", "abc");
+    append_kv(gkey, "{\"2\":{\"applied\":true,\"mode\":2},\"0\":{\"applied\":false,\"mode\":0}}");
+    uint32_t plen = static_cast<uint32_t>(mmkv.size() - 4);
+    mmkv[0] = static_cast<uint8_t>(plen & 0xFF);
+    mmkv[1] = static_cast<uint8_t>((plen >> 8) & 0xFF);
+    mmkv[2] = static_cast<uint8_t>((plen >> 16) & 0xFF);
+    mmkv[3] = static_cast<uint8_t>((plen >> 24) & 0xFF);
+    auto got = mi_thermald::mmkv_string_value(mmkv, gkey);
+    assert(got.has_value());
+    assert(mi_thermald::parse_oplus_game_perf_mode(*got) == 2);
+    assert(mi_thermald::mmkv_string_value(mmkv, "other_key") == "abc");
+    assert(!mi_thermald::mmkv_string_value(mmkv, "missing").has_value());
+    assert(mi_thermald::parse_oplus_game_perf_mode("{\"0\":{\"applied\":true,\"mode\":0}}") == 0);
 }
 
 }  // namespace

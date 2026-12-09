@@ -430,19 +430,28 @@ public:
         inotify_fd_ = open_settings_inotify(dir);
         system_xml_ = dir + "/settings_system.xml";
         global_xml_ = dir + "/settings_global.xml";
+
+        std::string mmkv_dir = thermal_sensors::resolve_path(
+            root, "data/data/com.oplus.games/files/mmkv");
+        mmkv_inotify_fd_ = open_settings_inotify(mmkv_dir);
+        perf_mmkv_ = mmkv_dir + "/setting_preferences";
     }
 
     ~ColorOsModeWatcher() {
         if (inotify_fd_ >= 0) ::close(inotify_fd_);
+        if (mmkv_inotify_fd_ >= 0) ::close(mmkv_inotify_fd_);
     }
 
     std::optional<ColorOsPowerMode> poll() {
         bool initial = !last_mode_.has_value();
-        if (!initial && inotify_fd_ >= 0 && !drain_inotify(inotify_fd_)) {
+        bool settings_evt = (inotify_fd_ >= 0) ? drain_inotify(inotify_fd_) : true;
+        bool mmkv_evt = (mmkv_inotify_fd_ >= 0) ? drain_inotify(mmkv_inotify_fd_) : true;
+        if (!initial && !in_game_ && !settings_evt && !mmkv_evt) {
             return std::nullopt;
         }
 
         bool changed = false;
+        bool game_context_changed = false;
         if (auto mt = file_mtime_ns(system_xml_)) {
             if (last_system_mtime_ != mt) {
                 last_system_mtime_ = mt;
@@ -461,9 +470,32 @@ public:
                 std::vector<uint8_t> bytes;
                 if (read_file_bytes(global_xml_, bytes)) {
                     low_power_ = abx_setting_value(bytes, "low_power") == "1";
+                    bool new_in_game = abx_setting_value(bytes, "debug_gamemode_value") == "1";
+                    std::string new_pkg = abx_setting_value(bytes, "debug_gamemode_savegame")
+                                              .value_or("");
+                    if (new_in_game != in_game_ || new_pkg != game_pkg_) {
+                        in_game_ = new_in_game;
+                        game_pkg_ = std::move(new_pkg);
+                        game_context_changed = true;
+                    }
                     changed = true;
                 }
             }
+        }
+
+        if (in_game_ && !game_pkg_.empty()) {
+            std::vector<uint8_t> bytes;
+            if (read_file_bytes(perf_mmkv_, bytes)) {
+                auto json = mmkv_string_value(bytes, game_pkg_ + "_suffix_perf_mode");
+                auto new_mode = json ? parse_oplus_game_perf_mode(*json) : std::nullopt;
+                if (game_context_changed || new_mode != game_perf_mode_) {
+                    game_perf_mode_ = new_mode;
+                    changed = true;
+                }
+            }
+        } else if (game_perf_mode_.has_value()) {
+            game_perf_mode_.reset();
+            changed = true;
         }
 
         if (!changed && last_mode_.has_value()) return std::nullopt;
@@ -472,7 +504,11 @@ public:
         ColorOsPowerMode mode = ColorOsPowerMode::Balanced;
         if (low_power_) mode = ColorOsPowerMode::PowerSaving;
         else if (gt_mode_) mode = ColorOsPowerMode::ProGamer;
-        else if (high_perf_) mode = ColorOsPowerMode::HighPerformance;
+        else if (in_game_ && game_perf_mode_.has_value()) {
+            if (*game_perf_mode_ == 1) mode = ColorOsPowerMode::PowerSaving;
+            else if (*game_perf_mode_ == 2 || *game_perf_mode_ == 3) mode = ColorOsPowerMode::ProGamer;
+            else mode = ColorOsPowerMode::Balanced;
+        } else if (high_perf_) mode = ColorOsPowerMode::HighPerformance;
 
         if (last_mode_ == mode) return std::nullopt;
         last_mode_ = mode;
@@ -482,12 +518,18 @@ public:
 private:
     std::string system_xml_;
     std::string global_xml_;
+    std::string perf_mmkv_;
     int inotify_fd_ = -1;
+    int mmkv_inotify_fd_ = -1;
     std::optional<int64_t> last_system_mtime_;
     std::optional<int64_t> last_global_mtime_;
+    std::optional<int64_t> last_mmkv_mtime_;
     bool high_perf_ = false;
     bool gt_mode_ = false;
     bool low_power_ = false;
+    bool in_game_ = false;
+    std::string game_pkg_;
+    std::optional<int> game_perf_mode_;
     std::optional<ColorOsPowerMode> last_mode_;
 };
 
@@ -763,6 +805,65 @@ std::optional<std::string> abx_setting_value(const std::vector<uint8_t>& data,
         pos = text.find(needle_xml, pos + needle_xml.size());
     }
     return std::nullopt;
+}
+
+std::optional<std::string> mmkv_string_value(const std::vector<uint8_t>& data,
+                                             const std::string& key) {
+    if (data.size() < 8 || key.empty() || key.size() >= 128) return std::nullopt;
+    uint32_t payload_len = static_cast<uint32_t>(data[0]) |
+                           (static_cast<uint32_t>(data[1]) << 8) |
+                           (static_cast<uint32_t>(data[2]) << 16) |
+                           (static_cast<uint32_t>(data[3]) << 24);
+    size_t end = std::min<size_t>(data.size(), 4 + static_cast<size_t>(payload_len));
+    if (end <= 4 + key.size() + 1) return std::nullopt;
+
+    auto read_varint = [&](size_t& pos, size_t limit, uint64_t& out) -> bool {
+        out = 0;
+        int shift = 0;
+        while (pos < limit && shift < 64) {
+            uint8_t b = data[pos++];
+            out |= static_cast<uint64_t>(b & 0x7F) << shift;
+            if ((b & 0x80) == 0) return true;
+            shift += 7;
+        }
+        return false;
+    };
+
+    const uint8_t key_len = static_cast<uint8_t>(key.size());
+    std::optional<std::string> result;
+    for (size_t i = 4; i + 1 + key.size() < end; ++i) {
+        if (data[i] != key_len) continue;
+        if (std::memcmp(data.data() + i + 1, key.data(), key.size()) != 0) continue;
+        size_t pos = i + 1 + key.size();
+        uint64_t val_len = 0;
+        if (!read_varint(pos, end, val_len) || val_len == 0 || pos + val_len > end) continue;
+        size_t str_pos = pos;
+        uint64_t str_len = 0;
+        if (read_varint(str_pos, pos + static_cast<size_t>(val_len), str_len) &&
+            str_pos + str_len <= pos + static_cast<size_t>(val_len)) {
+            result = std::string(reinterpret_cast<const char*>(data.data() + str_pos),
+                                 static_cast<size_t>(str_len));
+        }
+    }
+    return result;
+}
+
+std::optional<int> parse_oplus_game_perf_mode(const std::string& json) {
+    size_t applied = json.find("\"applied\":true");
+    if (applied == std::string::npos) return std::nullopt;
+    size_t mode_pos = json.find("\"mode\":", applied);
+    if (mode_pos == std::string::npos) return std::nullopt;
+    mode_pos += 7;
+    while (mode_pos < json.size() && json[mode_pos] == ' ') ++mode_pos;
+    if (mode_pos >= json.size() || !std::isdigit(static_cast<unsigned char>(json[mode_pos]))) {
+        return std::nullopt;
+    }
+    int val = 0;
+    while (mode_pos < json.size() && std::isdigit(static_cast<unsigned char>(json[mode_pos]))) {
+        val = val * 10 + (json[mode_pos] - '0');
+        ++mode_pos;
+    }
+    return val;
 }
 
 }  // namespace snowgraved::mi_thermald

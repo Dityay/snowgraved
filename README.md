@@ -99,10 +99,12 @@ One process (`/vendor/bin/hw/snowgraved`) runs four concurrent roles:
 
 | ColorOS Mode | Trigger Setting | `sconfig` | Active Profile | CPU Governor (`policy0`/`policy4`) |
 |---|---|---:|---|---|
-| **Power Saving** | `low_power=1` | `5` | `thermal-gl-phone.conf` | `powersave` |
-| **Balanced** (default) | none active | `10` | `thermal-gl-navigation.conf` | `walt` |
+| **Power Saving** | `low_power=1` or Game Toolkit `mode:1` | `5` | `thermal-gl-phone.conf` | `powersave` |
+| **Balanced** (default) | none active or Game Toolkit `mode:0` | `10` | `thermal-gl-navigation.conf` | `walt` |
 | **High Performance** | `high_performance_mode_on=1` | `501` | `thermal-gl-hp-mgame.conf` | `performance` |
-| **GT / Pro Gamer** | `gt_mode_state_setting=1` | `6` | `thermal-gl-nolimits.conf` | `performance` |
+| **GT / Pro Gamer** | `gt_mode_state_setting=1` or Game Toolkit `mode:2/3` | `6` | `thermal-gl-nolimits.conf` | `performance` |
+
+- **OplusGames Game Toolkit**: when `debug_gamemode_value == "1"` and `debug_gamemode_savegame` is set in `settings_global.xml`, `ColorOsModeWatcher` reads `/data/data/com.oplus.games/files/mmkv/setting_preferences` (`<pkg>_suffix_perf_mode` JSON, `"applied":true,"mode":...`) to sync `sconfig` and CPU governors in real time.
 
 - Manual `sconfig` overrides (e.g. `echo 700 > /sys/class/thermal/thermal_message/sconfig` for `thermal-gl-cgame.conf`, `19` for `mgame`, etc.) are preserved until the user changes power mode in Settings.
 - `set_cpu_governor()` automatically `chmod 0644`s `scaling_governor` if the kernel exposes it as `0444` read-only.
@@ -213,6 +215,7 @@ CI runs `./build.sh test` on every push and pull request via [.github/workflows/
 - Required SELinux CIL additions for `mi_thermald` in `vendor_sepolicy.cil` (rebuild or remove `odm/etc/selinux/precompiled_sepolicy` when flashing):
   - `hal_thermal` / `hal_thermal_server` attributes + `hal_thermal_service` (`add find`) + `servicemanager` / `system_server` / `hal_power_default` binder IPC
   - `system_data_file` (`dir { search getattr read open watch }`, `file { read open getattr }`)
+  - `privapp_data_file` (`dir { search getattr open read watch }`, `file { getattr open read }`) + `mlstrustedsubject` for `mi_thermald` (OplusGames MMKV)
   - `kmsg_device` (`chr_file { write append open }`)
   - `sysfs_devices_system_cpu` (`file { setattr }`)
   - `surfaceflinger_service` (`find`), `surfaceflinger` (`binder { call transfer }`), `surfaceflinger` → `mi_thermald` (`/proc/<pid>/cmdline`), `input_device`, `proc`, `vendor_sysfs_kgsl`
