@@ -311,6 +311,10 @@ bool DeviceStore::set_target_for(uint32_t requester, const std::string& name, in
         }
     }
 
+    std::string prev_str =
+        dev.last_applied ? std::to_string(*dev.last_applied) : std::string("none");
+    klog_debug("throttle: " + name + " " + prev_str + " -> " + std::to_string(applied));
+
     dev.last = effective;
     dev.last_applied = applied;
     effective_out = applied;

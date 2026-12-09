@@ -1,7 +1,9 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -23,6 +25,7 @@ struct Options {
     bool once = false;
     bool verbose = false;
     std::shared_ptr<sysfs::RawCache> raw_cache;
+    std::function<void(const std::array<int32_t, 6>&)> on_skin_thresholds;
 
     static Options from_env();
 };

@@ -40,6 +40,8 @@ struct SharedState {
     mutable std::shared_mutex temps_mu;
     std::vector<aidl::android::hardware::thermal::Temperature> temperatures;
 
+    mutable std::shared_mutex thresholds_mu;
+    std::array<int32_t, 6> skin_hot_mc = {46000, 50000, 54000, 58000, 62000, 66000};
     std::vector<aidl::android::hardware::thermal::TemperatureThreshold> thresholds;
 
     mutable std::shared_mutex cdevs_mu;
@@ -62,6 +64,10 @@ void update_from_reading(
 void refresh_cooling_devices(
     const std::shared_ptr<SharedState>& shared,
     const std::vector<std::pair<const char*, int64_t>>& states);
+
+void update_skin_thresholds(
+    const std::shared_ptr<SharedState>& shared,
+    const std::array<int32_t, 6>& hot_mc);
 
 class ThermalServiceImpl : public aidl::android::hardware::thermal::BnThermal {
 public:

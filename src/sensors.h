@@ -38,7 +38,6 @@ private:
 
     void reprobe_missing();
     std::optional<int32_t> read_opt(std::optional<sysfs::SysfsNode>& node);
-    int32_t read_or(std::optional<sysfs::SysfsNode>& node, int32_t fallback);
 
     std::shared_ptr<sysfs::RawCache> cache_;
     std::optional<sysfs::SysfsNode> charger_therm_;

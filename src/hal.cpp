@@ -1,7 +1,12 @@
 #include "hal.h"
+#include "log.h"
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
+#include <unordered_set>
+
+#include "log.h"
 
 namespace snowgraved::hal {
 
@@ -61,6 +66,16 @@ const std::vector<SensorSpec>& specs() {
     return kSpecs;
 }
 
+std::mutex g_missing_mu;
+std::unordered_set<std::string> g_missing_logged;
+
+void log_missing_once(const char* name) {
+    std::lock_guard<std::mutex> lock(g_missing_mu);
+    if (g_missing_logged.insert(name).second) {
+        klog(std::string("warning: thermal zone unavailable, reporting NaN: ") + name);
+    }
+}
+
 ThrottlingSeverity compute_severity(int32_t value_mc, const std::array<int32_t, 6>& hot) {
     int32_t s = 0;
     for (size_t i = 0; i < hot.size(); ++i) {
@@ -98,7 +113,10 @@ std::vector<TemperatureThreshold> build_thresholds() {
         TemperatureThreshold th;
         th.type = sp.ty;
         th.name = sp.name;
-        th.hotThrottlingThresholds.reserve(6);
+        // AIDL requires one entry per ThrottlingSeverity value (NONE..SHUTDOWN).
+        // Index 0 is NONE and has no threshold, so it stays NaN.
+        th.hotThrottlingThresholds.reserve(7);
+        th.hotThrottlingThresholds.push_back(NAN);
         for (int32_t v : sp.hot) {
             th.hotThrottlingThresholds.push_back(static_cast<float>(v) / 1000.0f);
         }
@@ -141,6 +159,12 @@ void update_from_reading(
     const auto& sp_list = specs();
     bool changed = false;
 
+    std::array<int32_t, 6> skin_hot;
+    {
+        std::shared_lock<std::shared_mutex> tlock(shared->thresholds_mu);
+        skin_hot = shared->skin_hot_mc;
+    }
+
     {
         std::unique_lock<std::shared_mutex> lock(shared->temps_mu);
         if (shared->temperatures.size() != sp_list.size()) {
@@ -151,17 +175,25 @@ void update_from_reading(
         for (size_t i = 0; i < sp_list.size(); ++i) {
             const auto& sp = sp_list[i];
             auto& temp = shared->temperatures[i];
-            int32_t raw_mc = 25000;
-            float value_f = 25.0f;
+            int32_t raw_mc = 0;
+            float value_f = NAN;
+            bool valid = true;
 
             switch (sp.kind) {
                 case SensorKind::Zone: {
                     std::optional<float> v;
                     if (sp.zone_primary) v = zone_reader(sp.zone_primary);
                     if (!v && sp.zone_fallback) v = zone_reader(sp.zone_fallback);
-                    float raw = v.value_or(25000.0f);
-                    raw_mc = static_cast<int32_t>(raw);
-                    value_f = raw / 1000.0f;
+                    if (!v) {
+                        // Some kunzite zones (cpu-1-*, gpuss-*) return ETIMEDOUT.
+                        // Faking 25 C here invents tens of degrees of headroom for
+                        // a sensor that is actually unreadable.
+                        log_missing_once(sp.name);
+                        valid = false;
+                        break;
+                    }
+                    raw_mc = static_cast<int32_t>(*v);
+                    value_f = *v / 1000.0f;
                     break;
                 }
                 case SensorKind::VirtualSkin:
@@ -189,8 +221,15 @@ void update_from_reading(
                 }
             }
 
-            ThrottlingSeverity sev = compute_severity(raw_mc, sp.hot);
-            if (temp.throttlingStatus != sev) changed = true;
+            ThrottlingSeverity sev =
+                valid ? compute_severity(raw_mc, (sp.kind == SensorKind::VirtualSkin) ? skin_hot : sp.hot)
+                      : ThrottlingSeverity::NONE;
+            if (temp.throttlingStatus != sev) {
+                changed = true;
+                klog_debug("hal throttle: " + temp.name + " " + std::to_string(value_f) +
+                           "C sev=" + std::to_string(static_cast<int>(temp.throttlingStatus)) +
+                           "->" + std::to_string(static_cast<int>(sev)));
+            }
             temp.value = value_f;
             temp.throttlingStatus = sev;
         }
@@ -255,6 +294,44 @@ void refresh_cooling_devices(
               cbs.end());
 }
 
+void update_skin_thresholds(
+    const std::shared_ptr<SharedState>& shared,
+    const std::array<int32_t, 6>& hot_mc) {
+    if (!shared) return;
+    std::vector<TemperatureThreshold> updated;
+    {
+        std::unique_lock<std::shared_mutex> lock(shared->thresholds_mu);
+        if (shared->skin_hot_mc == hot_mc) return;
+        shared->skin_hot_mc = hot_mc;
+        for (auto& th : shared->thresholds) {
+            if (th.type == TemperatureType::SKIN) {
+                th.hotThrottlingThresholds.clear();
+                for (int32_t v : hot_mc) {
+                    th.hotThrottlingThresholds.push_back(static_cast<float>(v) / 1000.0f);
+                }
+                updated.push_back(th);
+            }
+        }
+    }
+    if (updated.empty()) return;
+
+    std::lock_guard<std::mutex> lock(shared->temp_cbs_mu);
+    auto& cbs = shared->temp_callbacks;
+    cbs.erase(std::remove_if(cbs.begin(), cbs.end(),
+                             [&](const SharedState::TempCallbackEntry& entry) {
+                                 if (entry.filter && *entry.filter != TemperatureType::SKIN) {
+                                     return false;
+                                 }
+                                 for (const auto& th : updated) {
+                                     if (!entry.cb->notifyThresholdChanged(th).isOk()) {
+                                         return true;
+                                     }
+                                 }
+                                 return false;
+                             }),
+              cbs.end());
+}
+
 ndk::ScopedAStatus ThermalServiceImpl::getCoolingDevices(
     std::vector<CoolingDevice>* _aidl_return) {
     std::shared_lock<std::shared_mutex> lock(shared_->cdevs_mu);
@@ -293,6 +370,7 @@ ndk::ScopedAStatus ThermalServiceImpl::getTemperaturesWithType(
 
 ndk::ScopedAStatus ThermalServiceImpl::getTemperatureThresholds(
     std::vector<TemperatureThreshold>* _aidl_return) {
+    std::shared_lock<std::shared_mutex> lock(shared_->thresholds_mu);
     *_aidl_return = shared_->thresholds;
     return ndk::ScopedAStatus::ok();
 }
@@ -300,6 +378,7 @@ ndk::ScopedAStatus ThermalServiceImpl::getTemperatureThresholds(
 ndk::ScopedAStatus ThermalServiceImpl::getTemperatureThresholdsWithType(
     TemperatureType in_type,
     std::vector<TemperatureThreshold>* _aidl_return) {
+    std::shared_lock<std::shared_mutex> lock(shared_->thresholds_mu);
     _aidl_return->clear();
     for (const auto& th : shared_->thresholds) {
         if (th.type == in_type) _aidl_return->push_back(th);

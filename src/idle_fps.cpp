@@ -241,16 +241,17 @@ public:
 
     bool is_standard_60_only() {
         refresh();
-        return refresh_rate_mode_ == "2" || cosmic_locked_mode_.has_value();
+        return refresh_rate_mode_ == "2" || low_power_ || cosmic_locked_mode_.has_value();
     }
 
     bool should_idle_drop() {
         refresh();
         // Run idle_fps only when ColorOS refresh rate is "Auto select" ("0").
         return cosmic_enabled_ && !cosmic_locked_mode_.has_value() &&
-               !high_perf_ && refresh_rate_mode_ == "0";
+               !high_perf_ && !low_power_ && refresh_rate_mode_ == "0";
     }
 
+    bool is_low_power() const { return low_power_; }
     const std::string& refresh_rate_mode() const { return refresh_rate_mode_; }
 
 private:
@@ -321,6 +322,16 @@ private:
                 }
             }
         }
+
+        if (auto mt = file_mtime_ns("/data/system/users/0/settings_global.xml")) {
+            if (last_global_mtime_ != mt) {
+                last_global_mtime_ = mt;
+                std::vector<uint8_t> bytes;
+                if (read_file_bytes("/data/system/users/0/settings_global.xml", bytes)) {
+                    low_power_ = mi_thermald::abx_setting_value(bytes, "low_power") == "1";
+                }
+            }
+        }
     }
 
     int inotify_fd_ = -1;
@@ -328,8 +339,10 @@ private:
     bool initialized_ = false;
     std::optional<int64_t> last_system_mtime_;
     std::optional<int64_t> last_secure_mtime_;
+    std::optional<int64_t> last_global_mtime_;
     std::optional<int64_t> last_cosmic_mtime_;
     bool high_perf_ = false;
+    bool low_power_ = false;
     std::string refresh_rate_mode_;
     bool cosmic_enabled_ = true;
     std::optional<uint64_t> cosmic_timeout_ms_;
@@ -354,6 +367,7 @@ void run(const std::atomic<bool>& shutdown, std::chrono::milliseconds idle_timeo
     IdleStage stage = IdleStage::Active120;
     bool ever_touched_sf = false;
     std::string last_rr_mode;
+    bool last_low_power = false;
     std::optional<bool> last_want_idle;
     std::optional<int32_t> applied_locked_mode;
     bool was_screen_on = is_screen_on();
@@ -367,17 +381,23 @@ void run(const std::atomic<bool>& shutdown, std::chrono::milliseconds idle_timeo
             bool want_idle_drop = settings.should_idle_drop();
             auto locked_mode = settings.locked_mode();
             const std::string& cur_rr = settings.refresh_rate_mode();
+            bool cur_low_power = settings.is_low_power();
 
-            if (cur_rr != last_rr_mode) {
-                if (!last_rr_mode.empty() && ever_touched_sf && is_screen_on() && !locked_mode) {
-                    int32_t target = (cur_rr == "2") ? kModeIdle60Hz : kModeActive120Hz;
+            if (cur_rr != last_rr_mode || cur_low_power != last_low_power) {
+                if (is_screen_on() && !locked_mode &&
+                    ((!last_rr_mode.empty() && ever_touched_sf) || cur_low_power)) {
+                    int32_t target =
+                        (cur_low_power || cur_rr == "2") ? kModeIdle60Hz : kModeActive120Hz;
                     if (sf.set_mode(target)) {
+                        ever_touched_sf = true;
                         stage = IdleStage::Active120;
                         last_touch = now;
                     }
                 }
                 last_rr_mode = cur_rr;
+                last_low_power = cur_low_power;
                 klog_debug("idle-fps: mode rr=" + cur_rr +
+                           (cur_low_power ? " low_power=1" : "") +
                            (want_idle_drop ? " (active)" : " (paused)"));
             } else if (last_want_idle != want_idle_drop) {
                 klog_debug(want_idle_drop
@@ -396,7 +416,8 @@ void run(const std::atomic<bool>& shutdown, std::chrono::milliseconds idle_timeo
                     pwrkey_fd = -1;
                 }
                 if (stage != IdleStage::Active120 && ever_touched_sf && is_screen_on()) {
-                    int32_t restore = (cur_rr == "2") ? kModeIdle60Hz : kModeActive120Hz;
+                    int32_t restore =
+                        (cur_low_power || cur_rr == "2") ? kModeIdle60Hz : kModeActive120Hz;
                     (void)sf.set_mode(restore);
                     stage = IdleStage::Active120;
                 }

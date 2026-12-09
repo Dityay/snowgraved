@@ -55,6 +55,8 @@ One process (`/vendor/bin/hw/snowgraved`) runs four concurrent roles:
 | NPU / `socd` | 65 | 75 | 85 | 95 | 105 | 115 |
 | Battery | 43 | 45 | 48 | 50 | 52 | 55 |
 | Skin | 46 | 50 | 54 | 58 | 62 | 66 |
+
+> `skin` / `shell_skin` thresholds dynamically track the active `sconfig` profile (`SS-CPU0` `trig` values) and notify `ThermalManagerService` via V3 `notifyThresholdChanged()`. For example, at `sconfig=10`, `LIGHT` starts at `31°C`.
 | `ibat` (A) | 4.0 | 5.0 | 6.0 | 7.0 | 8.0 | 9.0 |
 | `usb` | 55 | 60 | 65 | 70 | 75 | 80 |
 
@@ -111,7 +113,8 @@ One process (`/vendor/bin/hw/snowgraved`) runs four concurrent roles:
 
 `idle_fps` manages display refresh rate via `SurfaceFlinger` Binder (`android.ui.ISurfaceComposer` transaction `1035`) using `kunzite` hardware mode IDs (`0` = `120.00 Hz`, `1` = `90.00 Hz`, `2` = `60.00 Hz`).
 
-- **Activation Condition**: Runs **only** when ColorOS refresh rate is **Auto select** (`oplus_customize_screen_refresh_rate=0`) and neither High Performance nor GT mode is active.
+- **Activation Condition**: Runs **only** when ColorOS refresh rate is **Auto select** (`oplus_customize_screen_refresh_rate=0`) and neither Power Saving (`low_power=1`), High Performance, nor GT mode is active.
+- **Power Saving 60 Hz Lock**: When `low_power=1` in `settings_global.xml`, `idle_fps` locks SurfaceFlinger to `60 Hz` (`id=2`) and pauses idle stepping; exiting Power Saving restores `120 Hz` (`id=0`) or the selected mode.
 - **Stepped Transition**:
   1. **Active / Touch**: `120 Hz` (`id=0`)
   2. **Idle 1.5 s** (`base_timeout`, screen on via `/sys/class/backlight/panel0-backlight/brightness > 0` and GPU busy `< 45%` via `/sys/class/kgsl/kgsl-3d0/gpubusy`): drops to **`90 Hz` (`id=1`)**
@@ -130,10 +133,15 @@ One process (`/vendor/bin/hw/snowgraved`) runs four concurrent roles:
 ### Logging (`log.h`)
 
 - Core lifecycle messages (startup, `IThermal/default` registration, `sconfig` switches, governor changes, errors) are written to stdout, `logcat`, and `/dev/kmsg`.
-- Debug file logging (`/data/vendor/thermal/snowgraved.log`) and frequent `idle_fps` transition logs (`step -> 90Hz`, `drop -> 60Hz`, `wake -> 120Hz`, `mode rr=...`) are **strictly gated** behind:
+- Debug file logging (`/data/vendor/thermal/snowgraved.log`) and verbose transition logs are **strictly gated** behind:
   ```sh
   setprop persist.vendor.snowgraved.debug true   # or 1
   ```
+  When enabled, `snowgraved` writes `/data/vendor/thermal/snowgraved.log` and logs:
+  - Policy device throttle transitions (`throttle: <device> <prev> -> <applied>`)
+  - HAL throttling severity transitions (`hal throttle: <sensor> <temp>C sev=<old>-><new>`)
+  - `idle_fps` refresh-rate transitions (`step -> 90Hz`, `drop -> 60Hz`, `wake -> 120Hz`, `mode rr=...`)
+
   When the property is unset or `false`, `/data/vendor/thermal/snowgraved.log` is never created.
 
 ### Environment Variables

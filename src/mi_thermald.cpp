@@ -280,6 +280,37 @@ bool build_runtime(const Options& args,
     return true;
 }
 
+std::array<int32_t, 6> derive_skin_thresholds(const config::ThermalConfig& cfg) {
+    const config::Section* best = nullptr;
+    for (const auto& s : cfg.sections) {
+        auto sensor = s.get("sensor");
+        auto algo = s.get("algo_type");
+        if (!sensor || *sensor != "VIRTUAL-SENSOR" || !algo) continue;
+        if (*algo == "ss") {
+            if (s.name.find("SS-CPU0") != std::string::npos) {
+                best = &s;
+                break;
+            }
+            if (!best) best = &s;
+        }
+    }
+    if (!best || best->ints("trig").empty()) {
+        return {46000, 50000, 54000, 58000, 62000, 66000};
+    }
+    auto trigs = best->ints("trig");
+    int32_t light = static_cast<int32_t>(std::clamp<int64_t>(trigs.front(), 25000, 52000));
+    int32_t mod_trig = static_cast<int32_t>(
+        trigs.size() > 1 ? trigs[trigs.size() / 2] : trigs.front() + 4000);
+    int32_t sev_trig = static_cast<int32_t>(
+        trigs.size() > 2 ? trigs.back() : trigs.front() + 8000);
+    int32_t moderate = std::max(light + 3000, mod_trig);
+    int32_t severe = std::max(moderate + 3000, sev_trig);
+    int32_t critical = std::max(severe + 4000, 45000);
+    int32_t emergency = std::max(critical + 5000, 55000);
+    int32_t shutdown = std::max(emergency + 5000, 62000);
+    return {light, moderate, severe, critical, emergency, shutdown};
+}
+
 void reset_cpu_limits(const std::string& sysfs_root) {
     std::string limits_path =
         thermal_sensors::resolve_path(sysfs_root, "sys/class/thermal/thermal_message/cpu_limits");
@@ -561,6 +592,9 @@ void watch_loop(Options args,
         }
 
         klog("switched thermal config sconfig=" + std::to_string(value) + " -> " + *resolved);
+        if (args.on_skin_thresholds) {
+            args.on_skin_thresholds(derive_skin_thresholds(next_rt.raw_config));
+        }
         group->stop();
 
         std::unordered_set<std::string> active_devices;
@@ -629,6 +663,9 @@ std::unique_ptr<Engine> Engine::start(Options args, std::string& err) {
     }
     if (base_sections.empty()) {
         base_sections = extract_base_sensor_sections(rt.raw_config);
+    }
+    if (args.on_skin_thresholds) {
+        args.on_skin_thresholds(derive_skin_thresholds(rt.raw_config));
     }
 
     if (args.once) {

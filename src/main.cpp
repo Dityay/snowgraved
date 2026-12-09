@@ -169,6 +169,9 @@ int main() {
 
     auto opts = snowgraved::mi_thermald::Options::from_env();
     opts.raw_cache = raw_cache;
+    opts.on_skin_thresholds = [shared](const std::array<int32_t, 6>& hot_mc) {
+        snowgraved::hal::update_skin_thresholds(shared, hot_mc);
+    };
     std::string err;
     auto mi_engine = snowgraved::mi_thermald::Engine::start(std::move(opts), err);
     if (mi_engine) {

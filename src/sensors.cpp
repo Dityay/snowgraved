@@ -59,10 +59,6 @@ std::optional<int32_t> SensorSet::read_opt(std::optional<sysfs::SysfsNode>& node
     return node->read_i32_cached(cache_.get());
 }
 
-int32_t SensorSet::read_or(std::optional<sysfs::SysfsNode>& node, int32_t fallback) {
-    return read_opt(node).value_or(fallback);
-}
-
 Reading SensorSet::read_all(const Weights& w) {
     reprobe_missing();
 
@@ -71,27 +67,36 @@ Reading SensorSet::read_all(const Weights& w) {
         batt_ps_mc = (*v > -1000 && *v <= 1000) ? (*v * 100) : *v;
     }
 
-    int32_t t_chg = read_or(charger_therm_, 25000);
-    int32_t t_batt = read_opt(battery_).value_or(batt_ps_mc.value_or(25000));
-    int32_t t_quiet = read_or(quiet_therm_, 25000);
-    int32_t t_ap = read_or(ap_therm_, 25000);
-    int32_t t_pa1 = read_or(pa1_therm_, 25000);
+    std::optional<int32_t> t_chg = read_opt(charger_therm_);
+    std::optional<int32_t> t_batt = read_opt(battery_);
+    std::optional<int32_t> t_quiet = read_opt(quiet_therm_);
+    std::optional<int32_t> t_ap = read_opt(ap_therm_);
+    std::optional<int32_t> t_pa1 = read_opt(pa1_therm_);
 
-    int32_t divisor = (w.weight_sum == 0) ? 1 : w.weight_sum;
-    int64_t weighted_sum = static_cast<int64_t>(w.charger_therm) * t_chg +
-                           static_cast<int64_t>(w.battery) * t_batt +
-                           static_cast<int64_t>(w.quiet_therm) * t_quiet +
-                           static_cast<int64_t>(w.ap_therm) * t_ap +
-                           static_cast<int64_t>(w.pa1_therm) * t_pa1;
-    int32_t virtual_temp = static_cast<int32_t>(weighted_sum / divisor) + w.compensation;
-    int32_t battery_temp = batt_ps_mc.value_or(t_batt);
+    int32_t battery_temp = batt_ps_mc.value_or(t_batt.value_or(25000));
+
+    int32_t virtual_temp;
+    if (t_chg && t_batt && t_quiet && t_ap && t_pa1) {
+        int32_t divisor = (w.weight_sum == 0) ? 1 : w.weight_sum;
+        int64_t weighted_sum = static_cast<int64_t>(w.charger_therm) * *t_chg +
+                               static_cast<int64_t>(w.battery) * *t_batt +
+                               static_cast<int64_t>(w.quiet_therm) * *t_quiet +
+                               static_cast<int64_t>(w.ap_therm) * *t_ap +
+                               static_cast<int64_t>(w.pa1_therm) * *t_pa1;
+        virtual_temp = static_cast<int32_t>(weighted_sum / divisor) + w.compensation;
+    } else {
+        // Never fabricate 25 C for missing model inputs: that reports a far
+        // cooler skin than reality and invents thermal headroom. Fall back to
+        // the battery as a conservative body-temperature proxy instead.
+        virtual_temp = battery_temp;
+    }
 
     return Reading{virtual_temp, battery_temp};
 }
 
 void SensorSet::log_missing() {
     if (!all_present()) {
-        klog("warning: some thermal zones missing, using fallback values");
+        klog("warning: some thermal zones missing; virtual skin falls back to battery proxy");
     }
 }
 
