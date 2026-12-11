@@ -97,12 +97,15 @@ One process (`/vendor/bin/hw/snowgraved`) runs four concurrent roles:
 
 `ColorOsModeWatcher` watches `/data/system/users/0/settings_system.xml` and `settings_global.xml` using `inotify` (`IN_MOVED_TO | IN_CLOSE_WRITE`) + `mtime` checks. `abx_setting_value()` supports both Android Binary XML (ABX) and plaintext XML `<setting .../>` files.
 
-| ColorOS Mode | Trigger Setting | `sconfig` | Active Profile | CPU Governor (`policy0`/`policy4`) |
+| ColorOS Mode | Trigger Setting | Default `sconfig` | Override Property | CPU Governor (`policy0`/`policy4`) |
 |---|---|---:|---|---|
-| **Power Saving** | `low_power=1` or Game Toolkit `mode:1` | `5` | `thermal-gl-phone.conf` | `powersave` |
-| **Balanced** (default) | none active or Game Toolkit `mode:0` | `10` | `thermal-gl-navigation.conf` | `walt` |
-| **High Performance** | `high_performance_mode_on=1` | `501` | `thermal-gl-hp-mgame.conf` | `performance` |
-| **GT / Pro Gamer** | `gt_mode_state_setting=1` or Game Toolkit `mode:2/3` | `6` | `thermal-gl-nolimits.conf` | `performance` |
+| **Power Saving** | `low_power=1` or Game Toolkit `mode:1` | `5` (`thermal-gl-phone.conf`) | `persist.vendor.snowgraved.sconfig.powersave` | `powersave` |
+| **Balanced** (default) | none active or Game Toolkit `mode:0` | `10` (`thermal-gl-navigation.conf`) | `persist.vendor.snowgraved.sconfig.balanced` | `walt` |
+| **High Performance** | `high_performance_mode_on=1` | `501` (`thermal-gl-hp-mgame.conf`) | `persist.vendor.snowgraved.sconfig.high_perf` | `performance` |
+| **GT / Pro Gamer** | `gt_mode_state_setting=1` or Game Toolkit `mode:2/3` | `6` (`thermal-gl-nolimits.conf`) | `persist.vendor.snowgraved.sconfig.pro_gamer` | `performance` |
+
+- Property changes take effect immediately for the active mode (valid range `0..2048` / `0x800`; unset, empty or invalid falls back to the table default). The daemon re-reads the prop every 500 ms, e.g. `setprop persist.vendor.snowgraved.sconfig.balanced 700`.
+- If `setprop` is rejected by SELinux, add a `persist.vendor.snowgraved.` prefix to the ROM's `vendor_property_contexts`.
 
 - **OplusGames Game Toolkit**: when `debug_gamemode_value == "1"` and `debug_gamemode_savegame` is set in `settings_global.xml`, `ColorOsModeWatcher` reads `/data/data/com.oplus.games/files/mmkv/setting_preferences` (`<pkg>_suffix_perf_mode` JSON, `"applied":true,"mode":...`) to sync `sconfig` and CPU governors in real time.
 

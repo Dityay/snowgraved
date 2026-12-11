@@ -340,7 +340,17 @@ void reset_cpu_limits(const std::string& sysfs_root) {
 
 enum class ColorOsPowerMode { PowerSaving, Balanced, HighPerformance, ProGamer };
 
-int64_t mode_sconfig(ColorOsPowerMode mode) {
+const char* mode_sconfig_prop(ColorOsPowerMode mode) {
+    switch (mode) {
+        case ColorOsPowerMode::PowerSaving: return "persist.vendor.snowgraved.sconfig.powersave";
+        case ColorOsPowerMode::Balanced: return "persist.vendor.snowgraved.sconfig.balanced";
+        case ColorOsPowerMode::HighPerformance: return "persist.vendor.snowgraved.sconfig.high_perf";
+        case ColorOsPowerMode::ProGamer: return "persist.vendor.snowgraved.sconfig.pro_gamer";
+    }
+    return "persist.vendor.snowgraved.sconfig.balanced";
+}
+
+int64_t mode_sconfig_default(ColorOsPowerMode mode) {
     switch (mode) {
         case ColorOsPowerMode::PowerSaving: return 5;       // thermal-gl-phone.conf
         case ColorOsPowerMode::Balanced: return 10;         // thermal-gl-navigation.conf
@@ -348,6 +358,15 @@ int64_t mode_sconfig(ColorOsPowerMode mode) {
         case ColorOsPowerMode::ProGamer: return 6;          // thermal-gl-nolimits.conf
     }
     return 10;
+}
+
+// Per-mode sconfig override: persist.vendor.snowgraved.sconfig.<mode>,
+// value 0..0x800. Unset/invalid falls back to the stock kunzite mapping.
+int64_t mode_sconfig(ColorOsPowerMode mode) {
+    if (auto v = parse_sconfig_override(get_property(mode_sconfig_prop(mode)))) {
+        return *v;
+    }
+    return mode_sconfig_default(mode);
 }
 
 const char* mode_name(ColorOsPowerMode mode) {
@@ -558,23 +577,27 @@ void watch_loop(Options args,
 
     ColorOsModeWatcher mode_watcher(args.sysfs_root);
     auto initial_mode = mode_watcher.poll();
+    ColorOsPowerMode active_mode = initial_mode.value_or(ColorOsPowerMode::Balanced);
+    int64_t last_mode_target = mode_sconfig(active_mode);
     if (!args.dry_run && initial_mode) {
         set_cpu_governor(args.sysfs_root, mode_governor(*initial_mode));
         int64_t current = read_i64_trimmed(sconfig_path).value_or(-1);
-        int64_t target = mode_sconfig(*initial_mode);
+        int64_t target = last_mode_target;
         if (current != target) {
             if (sysfs::write_text_file(sconfig_path, std::to_string(target) + "\n")) {
                 klog("initialized sconfig=" + std::to_string(target) +
                      " (was " + std::to_string(current) + ")");
             } else {
                 klog("failed to initialize sconfig=" + std::to_string(target));
+                // Make the prop watcher retry on the next tick.
+                last_mode_target = -1;
             }
         }
     }
 
     auto rmap = region_map_path(args);
     int64_t cur_sconfig = read_i64_trimmed(sconfig_path).value_or(-1);
-    int64_t last = (cur_sconfig < 0) ? 10 : cur_sconfig;
+    int64_t last = (cur_sconfig < 0) ? mode_sconfig(ColorOsPowerMode::Balanced) : cur_sconfig;
 
     while (!stop.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -582,16 +605,31 @@ void watch_loop(Options args,
 
         if (!args.dry_run) {
             if (auto mode = mode_watcher.poll()) {
-                set_cpu_governor(args.sysfs_root, mode_governor(*mode));
-                int64_t target = mode_sconfig(*mode);
+                active_mode = *mode;
+                set_cpu_governor(args.sysfs_root, mode_governor(active_mode));
+                int64_t target = mode_sconfig(active_mode);
+                last_mode_target = target;
                 int64_t cur = read_i64_trimmed(sconfig_path).value_or(-1);
                 if (cur != target) {
                     if (sysfs::write_text_file(sconfig_path, std::to_string(target) + "\n")) {
-                        klog(std::string("coloros mode ") + mode_name(*mode) +
+                        klog(std::string("coloros mode ") + mode_name(active_mode) +
                              " -> sconfig=" + std::to_string(target));
                     } else {
-                        klog(std::string("coloros mode ") + mode_name(*mode) +
+                        klog(std::string("coloros mode ") + mode_name(active_mode) +
                              " -> sconfig=" + std::to_string(target) + " failed");
+                    }
+                }
+            } else {
+                int64_t prop_target = mode_sconfig(active_mode);
+                if (prop_target != last_mode_target) {
+                    last_mode_target = prop_target;
+                    int64_t cur = read_i64_trimmed(sconfig_path).value_or(-1);
+                    if (cur != prop_target) {
+                        if (sysfs::write_text_file(sconfig_path,
+                                                   std::to_string(prop_target) + "\n")) {
+                            klog(std::string("prop override ") + mode_name(active_mode) +
+                                 " -> sconfig=" + std::to_string(prop_target));
+                        }
                     }
                 }
             }
@@ -658,6 +696,21 @@ void watch_loop(Options args,
 }
 
 }  // namespace
+
+std::optional<int64_t> parse_sconfig_override(const std::optional<std::string>& raw) {
+    if (!raw) return std::nullopt;
+    std::string s = trim(*raw);
+    if (s.empty()) return std::nullopt;
+    try {
+        size_t pos = 0;
+        long long v = std::stoll(s, &pos, 10);
+        if (pos == s.size() && v >= 0 && v <= 0x800) {
+            return static_cast<int64_t>(v);
+        }
+    } catch (...) {
+    }
+    return std::nullopt;
+}
 
 Options Options::from_env() {
     Options o;

@@ -54,4 +54,8 @@ std::optional<std::string> mmkv_string_value(const std::vector<uint8_t>& data,
                                              const std::string& key);
 std::optional<int> parse_oplus_game_perf_mode(const std::string& json);
 
+// Parses a `persist.vendor.snowgraved.sconfig.*` override. Accepts decimal
+// 0..0x800 with optional surrounding whitespace; anything else yields nullopt.
+std::optional<int64_t> parse_sconfig_override(const std::optional<std::string>& raw);
+
 }  // namespace snowgraved::mi_thermald

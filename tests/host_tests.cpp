@@ -308,6 +308,23 @@ void test_abx_and_idle_fps_parsers() {
     assert(mi_thermald::parse_oplus_game_perf_mode("{\"0\":{\"applied\":true,\"mode\":0}}") == 0);
 }
 
+void test_sconfig_override_parser() {
+    using mi_thermald::parse_sconfig_override;
+    assert(!parse_sconfig_override(std::nullopt).has_value());
+    assert(!parse_sconfig_override(std::string("")).has_value());
+    assert(!parse_sconfig_override(std::string("   \n")).has_value());
+    assert(parse_sconfig_override(std::string("0")) == 0);
+    assert(parse_sconfig_override(std::string("5")) == 5);
+    assert(parse_sconfig_override(std::string(" 10 \n")) == 10);
+    assert(parse_sconfig_override(std::string("2048")) == 2048);  // 0x800 upper bound
+    assert(!parse_sconfig_override(std::string("2049")).has_value());
+    assert(!parse_sconfig_override(std::string("-1")).has_value());
+    assert(!parse_sconfig_override(std::string("abc")).has_value());
+    assert(!parse_sconfig_override(std::string("10x")).has_value());
+    assert(!parse_sconfig_override(std::string("1 0")).has_value());
+    assert(!parse_sconfig_override(std::string("999999999999999999999")).has_value());
+}
+
 }  // namespace
 
 int main() {
@@ -317,6 +334,7 @@ int main() {
     test_devices();
     test_sensors_and_base_inheritance();
     test_abx_and_idle_fps_parsers();
-    std::printf("All 6 host test suites passed.\n");
+    test_sconfig_override_parser();
+    std::printf("All 7 host test suites passed.\n");
     return 0;
 }
