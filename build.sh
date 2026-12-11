@@ -74,7 +74,7 @@ done
 "$CC" -pie -fPIE \
     "${OBJS[@]}" \
     "$OUT/emutls.c.o" \
-    -L"$ROM/system/system/lib64" -lbinder_ndk -llog \
+    -L"$TREE/lib" -L"$ROM/system/system/lib64" -lbinder_ndk -llog \
     -Wl,--whole-archive \
         "$SYSROOT/usr/lib/aarch64-linux-android/libc++_static.a" \
         "$SYSROOT/usr/lib/aarch64-linux-android/libc++abi.a" \

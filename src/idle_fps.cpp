@@ -248,7 +248,7 @@ public:
         refresh();
         // Run idle_fps only when ColorOS refresh rate is "Auto select" ("0").
         return cosmic_enabled_ && !cosmic_locked_mode_.has_value() &&
-               !high_perf_ && !low_power_ && refresh_rate_mode_ == "0";
+               !low_power_ && refresh_rate_mode_ == "0";
     }
 
     bool is_low_power() const { return low_power_; }
@@ -299,18 +299,6 @@ private:
         }
         initialized_ = true;
 
-        if (auto mt = file_mtime_ns("/data/system/users/0/settings_system.xml")) {
-            if (last_system_mtime_ != mt) {
-                last_system_mtime_ = mt;
-                std::vector<uint8_t> bytes;
-                if (read_file_bytes("/data/system/users/0/settings_system.xml", bytes)) {
-                    bool hp = mi_thermald::abx_setting_value(bytes, "high_performance_mode_on") == "1";
-                    bool gt = mi_thermald::abx_setting_value(bytes, "gt_mode_state_setting") == "1";
-                    high_perf_ = hp || gt;
-                }
-            }
-        }
-
         if (auto mt = file_mtime_ns("/data/system/users/0/settings_secure.xml")) {
             if (last_secure_mtime_ != mt) {
                 last_secure_mtime_ = mt;
@@ -337,11 +325,9 @@ private:
     int inotify_fd_ = -1;
     int cosmic_inotify_fd_ = -1;
     bool initialized_ = false;
-    std::optional<int64_t> last_system_mtime_;
     std::optional<int64_t> last_secure_mtime_;
     std::optional<int64_t> last_global_mtime_;
     std::optional<int64_t> last_cosmic_mtime_;
-    bool high_perf_ = false;
     bool low_power_ = false;
     std::string refresh_rate_mode_;
     bool cosmic_enabled_ = true;
@@ -526,16 +512,6 @@ void run(const std::atomic<bool>& shutdown, std::chrono::milliseconds idle_timeo
                         klog("idle-fps: wake -> 120Hz failed");
                     }
                 }
-            } else if (stage == IdleStage::Step90 &&
-                       std::chrono::steady_clock::now() - last_touch >= base_timeout * 2 &&
-                       is_screen_on() && !is_gpu_busy()) {
-                if (sf.set_mode(kModeIdle60Hz)) {
-                    stage = IdleStage::Idle60;
-                    ever_touched_sf = true;
-                    klog_debug("idle-fps: drop -> 60Hz");
-                } else {
-                    klog("idle-fps: drop -> 60Hz failed");
-                }
             }
         } else {
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -545,12 +521,12 @@ void run(const std::atomic<bool>& shutdown, std::chrono::milliseconds idle_timeo
                 last_touch = std::chrono::steady_clock::now();
             } else if (std::chrono::steady_clock::now() - last_touch >= base_timeout &&
                        is_screen_on() && !is_gpu_busy()) {
-                if (sf.set_mode(kMode90Hz)) {
-                    stage = IdleStage::Step90;
+                if (sf.set_mode(kModeIdle60Hz)) {
+                    stage = IdleStage::Idle60;
                     ever_touched_sf = true;
-                    klog_debug("idle-fps: step -> 90Hz");
+                    klog_debug("idle-fps: drop -> 60Hz");
                 } else {
-                    klog("idle-fps: step -> 90Hz failed");
+                    klog("idle-fps: drop -> 60Hz failed");
                 }
             }
         }
